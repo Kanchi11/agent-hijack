@@ -1,0 +1,4 @@
+# Step 1.2 onward. Exact versions are recorded in every run file under results/runs/.
+torch>=2.4
+transformers>=4.56   # Qwen3 support + the `dtype=` loading option (tested on 5.27)
+accelerate>=1.0
