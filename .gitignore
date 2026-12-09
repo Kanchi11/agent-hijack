@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 data/
-results/runs/*.json
+results/activations/
+results/evals/*/generations.jsonl
 results/activations/
 .DS_Store

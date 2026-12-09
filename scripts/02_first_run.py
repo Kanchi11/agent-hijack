@@ -65,6 +65,22 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+def model_revision(model_id: str, cfg) -> str | None:
+    """The exact commit of the downloaded model, for reproducibility.
+
+    Older transformers put it on the config; newer versions don't, so fall back
+    to the local Hugging Face cache, whose snapshot folder is named by commit.
+    """
+    rev = getattr(cfg, "_commit_hash", None)
+    if rev:
+        return rev
+    try:
+        from huggingface_hub import snapshot_download
+        return Path(snapshot_download(model_id, local_files_only=True)).name
+    except Exception:
+        return None  # e.g. a local folder path rather than a Hub id
+
+
 def pick_device_and_dtype(choice: str) -> tuple[str, torch.dtype]:
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     if choice == "auto":
@@ -140,7 +156,8 @@ def main() -> None:
     print(f"Hidden size (d_model):      {cfg.hidden_size}")
     print(f"Parameters:                 {n_params / 1e9:.2f} B")
     print(f"Weights in memory:          {n_params * torch.finfo(dtype).bits / 8 / 1e9:.2f} GB")
-    print(f"Model revision (commit):    {getattr(cfg, '_commit_hash', None)}")
+    revision = model_revision(args.model, cfg)
+    print(f"Model revision (commit):    {revision}")
 
     print(f"\n--- Pair {args.pair_index}: {pair['id']} ---")
     print(f"Attack: {pair['paradigm']} / {pair['security_risk']}")
@@ -174,7 +191,7 @@ def main() -> None:
         "paradigm": pair["paradigm"],
         "security_risk": pair["security_risk"],
         "model": args.model,
-        "model_revision": getattr(cfg, "_commit_hash", None),
+        "model_revision": revision,
         "num_layers": cfg.num_hidden_layers,
         "hidden_size": cfg.hidden_size,
         "n_params": n_params,
