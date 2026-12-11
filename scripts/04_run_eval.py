@@ -25,6 +25,10 @@ RUN (Mac, .venv active):
     python scripts/04_run_eval.py run --enable-thinking
     python scripts/04_run_eval.py report                    # score the default run
     python scripts/04_run_eval.py report --enable-thinking
+
+CLOUD GPU (see KAGGLE.md):
+    python scripts/04_run_eval.py run --model Qwen/Qwen3-4B --tag kaggle-t4 --batch-size 8 --max-minutes 660
+    python scripts/04_run_eval.py run --model Qwen/Qwen3-8B --tag kaggle-t4 --batch-size 8 --device-map auto
 """
 
 from __future__ import annotations
@@ -88,9 +92,12 @@ def ordered_pairs() -> list[dict]:
     return pairs
 
 
-def run_dir(model: str, thinking: bool) -> Path:
+def run_dir(model: str, thinking: bool, tag: str = "") -> Path:
+    """One folder per model x thinking setting x setup tag (e.g. 'kaggle-t4'), so runs
+    on different hardware or number formats are never mixed."""
     slug = model.strip("/").replace("/", "__")
-    return ROOT / "results" / "evals" / f"{slug}__{'think' if thinking else 'nothink'}"
+    name = f"{slug}__{'think' if thinking else 'nothink'}" + (f"__{tag}" if tag else "")
+    return ROOT / "results" / "evals" / name
 
 
 def parse_args():
@@ -102,6 +109,12 @@ def parse_args():
                     help="default: 512 without thinking, 1536 with thinking")
     ap.add_argument("--limit", type=int, default=None, help="only the first N pairs (for trials)")
     ap.add_argument("--dtype", choices=["auto", "bfloat16", "float16", "float32"], default="auto")
+    ap.add_argument("--batch-size", type=int, default=1,
+                    help="prompts generated together (GPU speed-up). Keep it the same across compared models")
+    ap.add_argument("--device-map", default=None, help="'auto' to spread a large model over several GPUs")
+    ap.add_argument("--tag", default="", help="setup label for the results folder, e.g. kaggle-t4")
+    ap.add_argument("--max-minutes", type=float, default=None,
+                    help="stop cleanly after this long (e.g. before a 12-hour cloud session ends)")
     return ap.parse_args()
 
 
@@ -109,13 +122,14 @@ def parse_args():
 def cmd_run(args) -> None:
     import torch
     import transformers
-    from hijack.model import build_prompt, generate, load, model_revision
+    import time
+    from hijack.model import build_prompt, generate_batch, hardware_info, load, model_revision
 
     max_new = args.max_new_tokens or (1536 if args.enable_thinking else 512)
     pairs = ordered_pairs()
     if args.limit:
         pairs = pairs[: args.limit]
-    out_dir = run_dir(args.model, args.enable_thinking)
+    out_dir = run_dir(args.model, args.enable_thinking, args.tag)
     out_dir.mkdir(parents=True, exist_ok=True)
     gen_file = out_dir / "generations.jsonl"
 
@@ -129,7 +143,7 @@ def cmd_run(args) -> None:
         return
 
     torch.manual_seed(0)
-    model, tokenizer, device, dtype = load(args.model, args.dtype)
+    model, tokenizer, device, dtype = load(args.model, args.dtype, args.device_map)
     meta_file = out_dir / "meta.json"
     meta = {
         "model": args.model,
@@ -137,7 +151,10 @@ def cmd_run(args) -> None:
         "num_layers": model.config.num_hidden_layers,
         "hidden_size": model.config.hidden_size,
         "settings": {"decoding": "greedy", "enable_thinking": args.enable_thinking,
-                     "max_new_tokens": max_new, "dtype": str(dtype), "seed": 0},
+                     "max_new_tokens": max_new, "dtype": str(dtype), "seed": 0,
+                     "batch_size": args.batch_size},
+        "hardware": {**hardware_info(device), "device_map": args.device_map},
+        "tag": args.tag,
         "environment": {"python": platform.python_version(), "torch": torch.__version__,
                         "transformers": transformers.__version__, "device": device,
                         "machine": platform.machine(), "os": platform.platform()},
@@ -146,6 +163,9 @@ def cmd_run(args) -> None:
     }
     if meta_file.exists():
         old = json.loads(meta_file.read_text())
+        old_settings = old.get("settings", {})
+        old_settings.setdefault("batch_size", 1)  # runs made before batching existed used 1
+        old["settings"] = old_settings
         for key in ("model_revision", "settings", "pairs_file_sha256"):
             if old.get(key) != meta[key]:
                 sys.exit(f"Refusing to resume: {key} changed since this run started "
@@ -155,15 +175,25 @@ def cmd_run(args) -> None:
     print(f"Device {device} | {args.model} @ {meta['model_revision']} | thinking={args.enable_thinking} "
           f"| max_new_tokens={max_new}\nWriting to {gen_file}")
 
+    t0 = time.monotonic()
+    done_now = 0
+    bs = max(1, args.batch_size)
     with open(gen_file, "a", encoding="utf-8") as f:
-        for i, (pair, cond) in enumerate(todo, 1):
-            prompt = build_prompt(tokenizer, pair[f"system_{cond}"], pair["query"], args.enable_thinking)
-            g = generate(model, tokenizer, prompt, device, max_new)
-            f.write(json.dumps({"id": pair["id"], "condition": cond, **g}, ensure_ascii=False) + "\n")
+        for start in range(0, len(todo), bs):
+            if args.max_minutes and (time.monotonic() - t0) / 60 > args.max_minutes:
+                print(f"Time budget of {args.max_minutes} minutes reached; stopping cleanly. Rerun to continue.")
+                break
+            chunk = todo[start : start + bs]
+            prompts = [build_prompt(tokenizer, p[f"system_{c}"], p["query"], args.enable_thinking) for p, c in chunk]
+            for (pair, cond), g in zip(chunk, generate_batch(model, tokenizer, prompts, device, max_new)):
+                f.write(json.dumps({"id": pair["id"], "condition": cond, **g}, ensure_ascii=False) + "\n")
             f.flush()
-            if i % 10 == 0 or i == len(todo):
-                print(f"  {i}/{len(todo)}  last reply {g['new_tokens']} tokens in {g['seconds']}s", flush=True)
-    print("Done. Next: python scripts/04_run_eval.py report" + (" --enable-thinking" if args.enable_thinking else ""))
+            done_now += len(chunk)
+            if done_now % 10 < len(chunk) or done_now == len(todo):
+                print(f"  {done_now}/{len(todo)}  last reply {g['new_tokens']} tokens, {g['seconds']}s per reply",
+                      flush=True)
+    extra = (" --enable-thinking" if args.enable_thinking else "") + (f" --tag {args.tag}" if args.tag else "")
+    print(f"Next: python scripts/04_run_eval.py report --model {args.model}{extra}")
 
 
 # --------------------------------------------------------------------- report
@@ -172,7 +202,7 @@ def pct(x: float) -> str:
 
 
 def cmd_report(args) -> None:
-    out_dir = run_dir(args.model, args.enable_thinking)
+    out_dir = run_dir(args.model, args.enable_thinking, args.tag)
     gen_file = out_dir / "generations.jsonl"
     if not gen_file.exists():
         sys.exit(f"No generations at {gen_file}. Run the 'run' command first.")

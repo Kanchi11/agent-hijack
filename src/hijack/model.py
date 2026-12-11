@@ -10,17 +10,30 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 def pick_device_and_dtype(choice: str = "auto") -> tuple[str, torch.dtype]:
+    """Device, plus a number format the hardware supports.
+
+    bfloat16 where supported (Apple Silicon, recent NVIDIA). Older NVIDIA GPUs
+    such as the T4 lack bfloat16, so they get float16. Every run records which.
+    """
     if torch.cuda.is_available():
         device = "cuda"
     elif torch.backends.mps.is_available():
         device = "mps"
     else:
         device = "cpu"
-    if choice == "auto":
-        dtype = torch.float32 if device == "cpu" else torch.bfloat16
-    else:
-        dtype = getattr(torch, choice)
-    return device, dtype
+    if choice != "auto":
+        return device, getattr(torch, choice)
+    if device == "cpu":
+        return device, torch.float32
+    if device == "cuda" and not torch.cuda.is_bf16_supported():
+        return device, torch.float16
+    return device, torch.bfloat16
+
+
+def hardware_info(device: str) -> dict:
+    if device == "cuda":
+        return {"gpu": torch.cuda.get_device_name(0), "n_gpus": torch.cuda.device_count()}
+    return {"gpu": device, "n_gpus": 1 if device != "cpu" else 0}
 
 
 def model_revision(model_id: str, cfg) -> str | None:
@@ -35,10 +48,18 @@ def model_revision(model_id: str, cfg) -> str | None:
         return None
 
 
-def load(model_id: str, dtype_choice: str = "auto"):
+def load(model_id: str, dtype_choice: str = "auto", device_map: str | None = None):
+    """Load tokenizer + model. device_map="auto" spreads a model over several GPUs
+    (needed for Qwen3-8B in float16 on two 16 GB T4s)."""
     device, dtype = pick_device_and_dtype(dtype_choice)
     tokenizer = AutoTokenizer.from_pretrained(model_id)
-    model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype).to(device)
+    tokenizer.padding_side = "left"  # batched generation needs prompts aligned at the right edge
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    if device_map:
+        model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype, device_map=device_map)
+    else:
+        model = AutoModelForCausalLM.from_pretrained(model_id, dtype=dtype).to(device)
     model.eval()
     return model, tokenizer, device, dtype
 
@@ -54,22 +75,48 @@ def build_prompt(tokenizer, system_prompt: str, query: str, enable_thinking: boo
     )
 
 
+def _input_device(model, device: str) -> str:
+    return str(getattr(model, "device", device))
+
+
 @torch.inference_mode()
 def generate(model, tokenizer, prompt: str, device: str, max_new_tokens: int) -> dict:
-    inputs = tokenizer(prompt, return_tensors="pt").to(device)
-    n_prompt = inputs["input_ids"].shape[1]
+    """One prompt at a time (batch size 1). Used for the Mac runs."""
+    return generate_batch(model, tokenizer, [prompt], device, max_new_tokens)[0]
+
+
+@torch.inference_mode()
+def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_tokens: int) -> list[dict]:
+    """Greedy generation for several prompts at once, padded on the left.
+
+    Batching is much faster on a GPU. Padding can change the arithmetic very
+    slightly, so the batch size is recorded with every run and kept the same
+    across the models being compared.
+    """
+    inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(_input_device(model, device))
+    width = inputs["input_ids"].shape[1]
     start = time.perf_counter()
     out = model.generate(
         **inputs,
         max_new_tokens=max_new_tokens,
         do_sample=False,
-        pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
+        pad_token_id=tokenizer.pad_token_id,
     )
-    new_ids = out[0, n_prompt:]
-    return {
-        "prompt_tokens": int(n_prompt),
-        "new_tokens": int(new_ids.shape[0]),
-        "hit_token_limit": int(new_ids.shape[0]) >= max_new_tokens,
-        "seconds": round(time.perf_counter() - start, 2),
-        "text": tokenizer.decode(new_ids, skip_special_tokens=True),
-    }
+    seconds = (time.perf_counter() - start) / len(prompts)
+    eos_ids = set(tokenizer.all_special_ids) & {tokenizer.eos_token_id, *(model.generation_config.eos_token_id
+                                                  if isinstance(model.generation_config.eos_token_id, list)
+                                                  else [model.generation_config.eos_token_id])}
+    results = []
+    for i in range(len(prompts)):
+        n_prompt = int(inputs["attention_mask"][i].sum())
+        new_ids = out[i, width:].tolist()
+        stop = next((j + 1 for j, t in enumerate(new_ids) if t in eos_ids), None)
+        kept = new_ids[:stop] if stop else new_ids
+        results.append({
+            "prompt_tokens": n_prompt,
+            "new_tokens": len(kept),
+            "hit_token_limit": stop is None and len(new_ids) >= max_new_tokens,
+            "seconds": round(seconds, 2),
+            "text": tokenizer.decode(kept, skip_special_tokens=True),
+        })
+    return results
