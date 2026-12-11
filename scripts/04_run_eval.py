@@ -159,15 +159,24 @@ def make_batches(pairs, done, tokenizer, args, max_new):
 
 
 def generate_splitting(model, tokenizer, prompts, device, max_new):
-    """generate_batch, but if the GPU runs out of memory, halve the batch and retry."""
+    """generate_batch, but if the GPU runs out of memory, halve the batch and retry.
+
+    The retry happens after leaving the `except` block: inside it, Python keeps the
+    failed attempt's traceback, and with it that attempt's GPU tensors, alive.
+    """
+    import gc
     import torch
     from hijack.model import generate_batch
+    out_of_memory = False
     try:
         return generate_batch(model, tokenizer, prompts, device, max_new)
     except torch.OutOfMemoryError:
-        torch.cuda.empty_cache()
         if len(prompts) == 1:
             raise
+        out_of_memory = True
+    if out_of_memory:
+        gc.collect()
+        torch.cuda.empty_cache()
         half = len(prompts) // 2
         print(f"  out of GPU memory with {len(prompts)} prompts; retrying as {half} + {len(prompts) - half}",
               flush=True)

@@ -42,9 +42,21 @@ def model_revision(model_id: str, cfg) -> str | None:
     rev = getattr(cfg, "_commit_hash", None)
     if rev:
         return rev
+    try:  # the cached config's folder is named after the commit it came from
+        from huggingface_hub import try_to_load_from_cache
+        cached = try_to_load_from_cache(model_id, "config.json")
+        if isinstance(cached, str):
+            return Path(cached).parent.name
+    except Exception:
+        pass
     try:
         from huggingface_hub import snapshot_download
         return Path(snapshot_download(model_id, local_files_only=True)).name
+    except Exception:
+        pass
+    try:  # last resort: ask the Hub which commit "main" is now (just downloaded, so the same)
+        from huggingface_hub import HfApi
+        return HfApi().model_info(model_id).sha
     except Exception:
         return None
 
