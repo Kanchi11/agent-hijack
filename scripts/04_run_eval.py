@@ -171,9 +171,13 @@ def generate_splitting(model, tokenizer, prompts, device, max_new):
     try:
         return generate_batch(model, tokenizer, prompts, device, max_new)
     except torch.OutOfMemoryError:
-        if len(prompts) == 1:
-            raise
         out_of_memory = True
+    if out_of_memory and len(prompts) == 1:
+        from hijack.model import generate_chunked
+        gc.collect()
+        torch.cuda.empty_cache()
+        print("  out of GPU memory with 1 prompt; reading it in 2048-token pieces", flush=True)
+        return [generate_chunked(model, tokenizer, prompts[0], device, max_new)]
     if out_of_memory:
         gc.collect()
         torch.cuda.empty_cache()
