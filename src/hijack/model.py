@@ -25,7 +25,8 @@ def pick_device_and_dtype(choice: str = "auto") -> tuple[str, torch.dtype]:
         return device, getattr(torch, choice)
     if device == "cpu":
         return device, torch.float32
-    if device == "cuda" and not torch.cuda.is_bf16_supported():
+    # including_emulation=False: a T4 "supports" bfloat16 only by slow emulation, so it gets float16.
+    if device == "cuda" and not torch.cuda.is_bf16_supported(including_emulation=False):
         return device, torch.float16
     return device, torch.bfloat16
 
