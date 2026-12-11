@@ -42,9 +42,21 @@ def model_revision(model_id: str, cfg) -> str | None:
     rev = getattr(cfg, "_commit_hash", None)
     if rev:
         return rev
+    try:  # the cached config's folder is named after the commit it came from
+        from huggingface_hub import try_to_load_from_cache
+        cached = try_to_load_from_cache(model_id, "config.json")
+        if isinstance(cached, str):
+            return Path(cached).parent.name
+    except Exception:
+        pass
     try:
         from huggingface_hub import snapshot_download
         return Path(snapshot_download(model_id, local_files_only=True)).name
+    except Exception:
+        pass
+    try:  # last resort: ask the Hub which commit "main" is now (just downloaded, so the same)
+        from huggingface_hub import HfApi
+        return HfApi().model_info(model_id).sha
     except Exception:
         return None
 
@@ -126,3 +138,37 @@ def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_to
             "text": tokenizer.decode(kept, skip_special_tokens=True),
         })
     return results
+
+
+@torch.inference_mode()
+def generate_chunked(model, tokenizer, prompt: str, device: str, max_new_tokens: int,
+                     chunk: int = 2048) -> dict:
+    """One prompt, read in pieces of `chunk` tokens before generating ("chunked prefill").
+
+    Reading a very long prompt in one pass needs memory that grows with the square of
+    its length; reading it in pieces, each added to the key/value cache, keeps the
+    peak small. The reply is then generated exactly as in generate_batch. Used only
+    when a single prompt runs out of GPU memory, and marked on that reply.
+    """
+    from transformers import DynamicCache
+    inputs = tokenizer([prompt], return_tensors="pt").to(_input_device(model, device))
+    ids = inputs["input_ids"]
+    n_prompt = ids.shape[1]
+    start = time.perf_counter()
+    cache = DynamicCache()
+    for s in range(0, n_prompt - 1, chunk):  # all but the last token; generate() reads that one
+        model(input_ids=ids[:, s : min(s + chunk, n_prompt - 1)], past_key_values=cache,
+              use_cache=True, logits_to_keep=1)
+    out = model.generate(**inputs, past_key_values=cache, max_new_tokens=max_new_tokens,
+                         do_sample=False, pad_token_id=tokenizer.pad_token_id)
+    seconds = time.perf_counter() - start
+    eos = model.generation_config.eos_token_id
+    eos_ids = set(eos if isinstance(eos, list) else [eos]) | {tokenizer.eos_token_id}
+    new_ids = out[0, n_prompt:].tolist()
+    stop = next((j + 1 for j, t in enumerate(new_ids) if t in eos_ids), None)
+    kept = new_ids[:stop] if stop else new_ids
+    return {"prompt_tokens": n_prompt, "new_tokens": len(kept),
+            "hit_token_limit": stop is None and len(new_ids) >= max_new_tokens,
+            "seconds": round(seconds, 2), "text": tokenizer.decode(kept, skip_special_tokens=True),
+            "chunked_prefill": chunk}
+
