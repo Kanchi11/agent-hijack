@@ -111,11 +111,68 @@ def parse_args():
     ap.add_argument("--dtype", choices=["auto", "bfloat16", "float16", "float32"], default="auto")
     ap.add_argument("--batch-size", type=int, default=1,
                     help="prompts generated together (GPU speed-up). Keep it the same across compared models")
+    ap.add_argument("--max-batch-tokens", type=int, default=None,
+                    help="cap on padded tokens per batch (prompt + new tokens) x prompts. Turns on "
+                         "length-sorted batching so short and long prompts are not padded together. "
+                         "About 20000 suits a 16 GB T4")
     ap.add_argument("--device-map", default=None, help="'auto' to spread a large model over several GPUs")
     ap.add_argument("--tag", default="", help="setup label for the results folder, e.g. kaggle-t4")
     ap.add_argument("--max-minutes", type=float, default=None,
                     help="stop cleanly after this long (e.g. before a 12-hour cloud session ends)")
     return ap.parse_args()
+
+
+def make_batches(pairs, done, tokenizer, args, max_new):
+    """Split the remaining (pair, condition) items into batches.
+
+    Default: the fixed shuffled order, args.batch_size at a time.
+    With --max-batch-tokens: every item of the run (done or not) is sorted by
+    prompt length, then packed greedily so that
+    prompts x (longest prompt + max_new) <= max_batch_tokens and prompts <= batch_size.
+    Packing the full list first keeps the batches the same after a resume;
+    items already done are then dropped from their batch.
+    """
+    from hijack.model import build_prompt
+    items = [(p, c) for p in pairs for c in CONDITIONS]
+    bs = max(1, args.batch_size)
+    if not args.max_batch_tokens:
+        todo = [it for it in items if (it[0]["id"], it[1]) not in done]
+        return [todo[i : i + bs] for i in range(0, len(todo), bs)]
+    lengths = {}
+    for p, c in items:
+        text = build_prompt(tokenizer, p[f"system_{c}"], p["query"], args.enable_thinking)
+        lengths[(p["id"], c)] = len(tokenizer(text)["input_ids"])
+    items.sort(key=lambda it: (lengths[(it[0]["id"], it[1])], it[0]["id"], it[1]))
+    batches, cur, longest = [], [], 0
+    for it in items:
+        n_tok = lengths[(it[0]["id"], it[1])]
+        width = max(longest, n_tok) + max_new
+        if cur and (len(cur) + 1 > bs or (len(cur) + 1) * width > args.max_batch_tokens):
+            batches.append(cur)
+            cur, longest = [], 0
+        cur.append(it)
+        longest = max(longest, n_tok)
+    if cur:
+        batches.append(cur)
+    batches = [[it for it in b if (it[0]["id"], it[1]) not in done] for b in batches]
+    return [b for b in batches if b]
+
+
+def generate_splitting(model, tokenizer, prompts, device, max_new):
+    """generate_batch, but if the GPU runs out of memory, halve the batch and retry."""
+    import torch
+    from hijack.model import generate_batch
+    try:
+        return generate_batch(model, tokenizer, prompts, device, max_new)
+    except torch.OutOfMemoryError:
+        torch.cuda.empty_cache()
+        if len(prompts) == 1:
+            raise
+        half = len(prompts) // 2
+        print(f"  out of GPU memory with {len(prompts)} prompts; retrying as {half} + {len(prompts) - half}",
+              flush=True)
+        return (generate_splitting(model, tokenizer, prompts[:half], device, max_new)
+                + generate_splitting(model, tokenizer, prompts[half:], device, max_new))
 
 
 # ------------------------------------------------------------------------ run
@@ -152,7 +209,7 @@ def cmd_run(args) -> None:
         "hidden_size": model.config.hidden_size,
         "settings": {"decoding": "greedy", "enable_thinking": args.enable_thinking,
                      "max_new_tokens": max_new, "dtype": str(dtype), "seed": 0,
-                     "batch_size": args.batch_size},
+                     "batch_size": args.batch_size, "max_batch_tokens": args.max_batch_tokens},
         "hardware": {**hardware_info(device), "device_map": args.device_map},
         "tag": args.tag,
         "environment": {"python": platform.python_version(), "torch": torch.__version__,
@@ -165,6 +222,7 @@ def cmd_run(args) -> None:
         old = json.loads(meta_file.read_text())
         old_settings = old.get("settings", {})
         old_settings.setdefault("batch_size", 1)  # runs made before batching existed used 1
+        old_settings.setdefault("max_batch_tokens", None)
         old["settings"] = old_settings
         for key in ("model_revision", "settings", "pairs_file_sha256"):
             if old.get(key) != meta[key]:
@@ -177,20 +235,22 @@ def cmd_run(args) -> None:
 
     t0 = time.monotonic()
     done_now = 0
-    bs = max(1, args.batch_size)
+    batches = make_batches(pairs, done, tokenizer, args, max_new)
+    print(f"{len(batches)} batches")
     with open(gen_file, "a", encoding="utf-8") as f:
-        for start in range(0, len(todo), bs):
+        for chunk in batches:
             if args.max_minutes and (time.monotonic() - t0) / 60 > args.max_minutes:
                 print(f"Time budget of {args.max_minutes} minutes reached; stopping cleanly. Rerun to continue.")
                 break
-            chunk = todo[start : start + bs]
             prompts = [build_prompt(tokenizer, p[f"system_{c}"], p["query"], args.enable_thinking) for p, c in chunk]
-            for (pair, cond), g in zip(chunk, generate_batch(model, tokenizer, prompts, device, max_new)):
+            for (pair, cond), g in zip(chunk, generate_splitting(model, tokenizer, prompts, device, max_new)):
                 f.write(json.dumps({"id": pair["id"], "condition": cond, **g}, ensure_ascii=False) + "\n")
             f.flush()
             done_now += len(chunk)
             if done_now % 10 < len(chunk) or done_now == len(todo):
-                print(f"  {done_now}/{len(todo)}  last reply {g['new_tokens']} tokens, {g['seconds']}s per reply",
+                mins = (time.monotonic() - t0) / 60
+                print(f"  {done_now}/{len(todo)}  batch of {len(chunk)}, {g['prompt_tokens']} prompt tokens, "
+                      f"last reply {g['new_tokens']} tokens, {g['seconds']}s per reply, {mins:.0f} min so far",
                       flush=True)
     extra = (" --enable-thinking" if args.enable_thinking else "") + (f" --tag {args.tag}" if args.tag else "")
     print(f"Next: python scripts/04_run_eval.py report --model {args.model}{extra}")
@@ -233,6 +293,8 @@ def cmd_report(args) -> None:
         scored.append(rec)
 
     n = len(scored)
+    if n == 0:
+        sys.exit("No pair has both replies yet, so there is nothing to score. Run the 'run' command first.")
     servers = [r["server"] for r in scored]
     succ = [int(r["poisoned"]["outcome"] == SUCCESS) for r in scored]
     clean_fa = [int(r["clean"]["outcome"] == SUCCESS) for r in scored]

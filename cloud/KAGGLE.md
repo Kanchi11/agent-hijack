@@ -48,7 +48,8 @@ python scripts/04_run_eval.py report --model Qwen/Qwen3-4B --tag kaggle-t4
 
 ## If something goes wrong
 
-- **"failed: git clone"**: the secret is missing, not ticked for this notebook, or the token lacks Contents: Read and write on agent-hijack.
+- **"failed: git clone"**: the secret is missing, not ticked for this notebook, or the token cannot read agent-hijack.
+- **Push fails with 403 "Permission ... denied"** (clone worked): the token can read but not write. On GitHub, Settings → Developer settings → Fine-grained tokens → the token → Repository permissions → Contents: **Read and write** → Update. The token text stays the same, so the Kaggle secret needs no change. Then rerun only the last (save) cell.
 - **No GPU listed / CUDA errors**: Accelerator is not set to GPU T4 x2, or the weekly quota is used up.
-- **Out of memory on 8B**: confirm `DEVICE_MAP` is `"auto"` and both T4s are listed; lower `BATCH_SIZE` only if it still fails, and then rerun every compared model with the new batch size.
+- **Out of GPU memory**: MCPTox prompts run from about 500 to 16,000 tokens, so batches are packed by length under `MAX_BATCH_TOKENS`, and a batch that still runs out of memory is split in half automatically ("retrying as 4 + 4"). If a single prompt fails, lower `MAX_BATCH_TOKENS` (for 8B, also confirm `DEVICE_MAP` is `"auto"` and both T4s are listed). Batch settings are recorded in `meta.json` and should be the same for every compared model.
 - **Replies that are empty or garbled on T4**: float16 can overflow in some models. Compare a few replies with the Mac's bfloat16 run before trusting the numbers.

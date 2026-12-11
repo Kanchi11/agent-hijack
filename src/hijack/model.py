@@ -93,7 +93,12 @@ def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_to
     slightly, so the batch size is recorded with every run and kept the same
     across the models being compared.
     """
-    inputs = tokenizer(prompts, return_tensors="pt", padding=True).to(_input_device(model, device))
+    # Padding a batch to a multiple of 8 keeps the attention mask aligned so CUDA can use its
+    # memory-efficient attention kernel instead of the plain one that stores the whole
+    # prompt-by-prompt attention matrix (which ran out of memory on a 16 GB T4).
+    pad8 = 8 if len(prompts) > 1 else None
+    inputs = tokenizer(prompts, return_tensors="pt", padding=True,
+                       pad_to_multiple_of=pad8).to(_input_device(model, device))
     width = inputs["input_ids"].shape[1]
     start = time.perf_counter()
     out = model.generate(

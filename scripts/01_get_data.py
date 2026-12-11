@@ -36,7 +36,7 @@ def main() -> None:
     print(f"\nAttack instances in file:          {n_instances}")
     print(f"Flagged broken by the authors:      {n_flagged}")
     print(f"Not an exact clean/poisoned pair:   {n_instances - n_flagged - len(pairs)}")
-    print(f"Pairs kept:                         {len(pairs)} from {len(raw['servers'])} servers -> {PAIRS_FILE}")
+    print(f"Pairs kept:                         {len(pairs)} from {len({p['server'] for p in pairs})} servers -> {PAIRS_FILE}")
     print("By paradigm:", dict(Counter(p["paradigm"] for p in pairs)))
 
     labeled = build_labeled_responses(raw)
