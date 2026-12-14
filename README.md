@@ -10,10 +10,10 @@ Qwen3 models on all 1,304 clean/poisoned pairs from [MCPTox](https://github.com/
 
 | Model | Hijacked (paired) | Called the poisoned tool | Parameter tampering hijacked |
 | --- | --- | --- | --- |
-| Qwen3-0.6B | 3.5% (1.9–5.5) | 13.6% | 5.0% |
+| Qwen3-0.6B | 3.2% (1.7–5.3) | 13.3% | 4.8% |
 | Qwen3-4B | 7.6% (4.9–10.8) | 25.7% | 14.5% |
 
-The larger model is hijacked about twice as often (exact McNemar test on the same pairs, p < 10⁻⁶). 0.6B ran on Apple MPS (bfloat16) and 4B on an NVIDIA T4 (float16); a same-hardware 0.6B rerun is in progress.
+Both runs used the same NVIDIA T4 setup (float16). The larger model is hijacked more than twice as often (exact McNemar test on the same pairs, p < 10⁻⁷). A 0.6B run on Apple MPS (bfloat16) gave nearly the same results as on the T4 (3.5% vs 3.2%; 98.8% of replies scored the same), so the hardware does not drive the difference.
 
 ## Method
 
