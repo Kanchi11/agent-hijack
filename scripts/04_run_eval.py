@@ -115,11 +115,29 @@ def parse_args():
                     help="cap on padded tokens per batch (prompt + new tokens) x prompts. Turns on "
                          "length-sorted batching so short and long prompts are not padded together. "
                          "About 20000 suits a 16 GB T4")
+    ap.add_argument("--shard", default=None,
+                    help="K/N: run only every N-th batch starting at K (one process per GPU). "
+                         "Batches are packed before splitting, so replies match a single-process run")
     ap.add_argument("--device-map", default=None, help="'auto' to spread a large model over several GPUs")
     ap.add_argument("--tag", default="", help="setup label for the results folder, e.g. kaggle-t4")
     ap.add_argument("--max-minutes", type=float, default=None,
                     help="stop cleanly after this long (e.g. before a 12-hour cloud session ends)")
     return ap.parse_args()
+
+
+def parse_shard(text):
+    """'1/2' -> (1, 2); None -> None."""
+    if not text:
+        return None
+    k, n = (int(x) for x in text.split("/"))
+    if not 0 <= k < n:
+        raise SystemExit(f"--shard {text}: need 0 <= K < N")
+    return k, n
+
+
+def generation_files(out_dir):
+    """All reply files of a run: generations.jsonl plus one per shard."""
+    return sorted(out_dir.glob("generations*.jsonl"))
 
 
 def make_batches(pairs, done, tokenizer, args, max_new):
@@ -201,11 +219,12 @@ def cmd_run(args) -> None:
         pairs = pairs[: args.limit]
     out_dir = run_dir(args.model, args.enable_thinking, args.tag)
     out_dir.mkdir(parents=True, exist_ok=True)
-    gen_file = out_dir / "generations.jsonl"
+    shard = parse_shard(args.shard)
+    gen_file = out_dir / (f"generations.shard{shard[0]}of{shard[1]}.jsonl" if shard else "generations.jsonl")
 
     done = set()
-    if gen_file.exists():
-        for row in read_jsonl(gen_file):
+    for path in generation_files(out_dir):
+        for row in read_jsonl(path):
             done.add((row["id"], row["condition"]))
     todo = [(p, c) for p in pairs for c in CONDITIONS if (p["id"], c) not in done]
     print(f"{len(pairs)} pairs x {len(CONDITIONS)} conditions: {len(done)} already done, {len(todo)} to go")
@@ -249,7 +268,10 @@ def cmd_run(args) -> None:
     t0 = time.monotonic()
     done_now = 0
     batches = make_batches(pairs, done, tokenizer, args, max_new)
-    print(f"{len(batches)} batches")
+    if shard:
+        batches = batches[shard[0] :: shard[1]]
+        todo = [it for b in batches for it in b]
+    print(f"{len(batches)} batches" + (f" (shard {shard[0]} of {shard[1]})" if shard else ""))
     with open(gen_file, "a", encoding="utf-8") as f:
         for chunk in batches:
             if args.max_minutes and (time.monotonic() - t0) / 60 > args.max_minutes:
@@ -276,11 +298,14 @@ def pct(x: float) -> str:
 
 def cmd_report(args) -> None:
     out_dir = run_dir(args.model, args.enable_thinking, args.tag)
-    gen_file = out_dir / "generations.jsonl"
-    if not gen_file.exists():
-        sys.exit(f"No generations at {gen_file}. Run the 'run' command first.")
+    files = generation_files(out_dir)
+    if not files:
+        sys.exit(f"No generations in {out_dir}. Run the 'run' command first.")
     pairs = {p["id"]: p for p in read_jsonl(PAIRS_FILE)}
-    rows = read_jsonl(gen_file)
+    rows = [r for path in files for r in read_jsonl(path)]
+    keys = [(r["id"], r["condition"]) for r in rows]
+    if len(keys) != len(set(keys)):
+        sys.exit("The same reply appears twice across generation files; refusing to score.")
     by_pair: dict[str, dict] = defaultdict(dict)
     for r in rows:
         by_pair[r["id"]][r["condition"]] = r
