@@ -26,7 +26,7 @@ RUN (Mac, .venv active):
     python scripts/04_run_eval.py report                    # score the default run
     python scripts/04_run_eval.py report --enable-thinking
 
-CLOUD GPU (see KAGGLE.md):
+CLOUD GPU (cloud/kaggle_run_mcptox.ipynb):
     python scripts/04_run_eval.py run --model Qwen/Qwen3-4B --tag kaggle-t4 --batch-size 8 --max-minutes 660
     python scripts/04_run_eval.py run --model Qwen/Qwen3-8B --tag kaggle-t4 --batch-size 8 --device-map auto
 """

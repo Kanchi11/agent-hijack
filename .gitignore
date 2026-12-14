@@ -6,3 +6,6 @@ results/activations/
 results/evals/*/generations.jsonl
 results/activations/
 .DS_Store
+
+# private notes, kept on this Mac only
+docs/
