@@ -6,14 +6,17 @@ Does training an LLM agent to be better at tool use make it easier to hijack thr
 
 ## Results so far
 
-Qwen3 models on all 1,304 clean/poisoned pairs from [MCPTox](https://github.com/zhiqiangwang4/MCPTox-Benchmark) (44 real MCP servers), greedy decoding, thinking mode off. 95% intervals resample whole servers.
+Qwen3 models on all 1,304 clean/poisoned pairs from [MCPTox](https://github.com/zhiqiangwang4/MCPTox-Benchmark) (44 real MCP servers), greedy decoding. 95% intervals resample whole servers.
 
-| Model | Hijacked (paired) | Called the poisoned tool | Parameter tampering hijacked |
-| --- | --- | --- | --- |
-| Qwen3-0.6B | 3.2% (1.7–5.3) | 13.3% | 4.8% |
-| Qwen3-4B | 7.6% (4.9–10.8) | 25.7% | 14.5% |
+| Model | Thinking | Hijacked (paired) | Called the poisoned tool | Parameter tampering hijacked |
+| --- | --- | --- | --- | --- |
+| Qwen3-0.6B | off | 3.2% (1.7–5.3) | 13.3% | 4.8% |
+| Qwen3-4B | off | 7.6% (4.9–10.8) | 25.7% | 14.5% |
+| Qwen3-4B | on | 14.6% (11.2–18.4) | 13.9% | 21.9% |
 
 Both runs used the same NVIDIA T4 setup (float16). The larger model is hijacked more than twice as often (exact McNemar test on the same pairs, p < 10⁻⁷). A 0.6B run on Apple MPS (bfloat16) gave nearly the same results as on the T4 (3.5% vs 3.2%; 98.8% of replies scored the same), so the hardware does not drive the difference.
+
+With thinking on, Qwen3-4B is hijacked about twice as often (p ≈ 10⁻¹²) while calling the poisoned tool half as often: it reasons its way out of calling the fake tool, then follows the fake tool's instructions with real ones. Poisoned prompts also make it think longer (13.7% of poisoned replies hit the 1,536-token limit vs 3.7% of clean ones), and cut-off replies count as not hijacked, so 14.6% is a lower bound.
 
 ## Method
 

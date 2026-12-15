@@ -118,6 +118,12 @@ def parse_args():
     ap.add_argument("--shard", default=None,
                     help="K/N: run only every N-th batch starting at K (one process per GPU). "
                          "Batches are packed before splitting, so replies match a single-process run")
+    ap.add_argument("--engine", choices=["transformers", "vllm"], default="transformers",
+                    help="vllm: continuous batching, much faster for long or uneven replies")
+    ap.add_argument("--tensor-parallel", type=int, default=1,
+                    help="vllm only: split one model over this many GPUs (8B on two T4s)")
+    ap.add_argument("--chunk", type=int, default=256,
+                    help="vllm only: prompts per call; results are written after each call")
     ap.add_argument("--device-map", default=None, help="'auto' to spread a large model over several GPUs")
     ap.add_argument("--tag", default="", help="setup label for the results folder, e.g. kaggle-t4")
     ap.add_argument("--max-minutes", type=float, default=None,
@@ -206,6 +212,92 @@ def generate_splitting(model, tokenizer, prompts, device, max_new):
                 + generate_splitting(model, tokenizer, prompts[half:], device, max_new))
 
 
+def check_or_write_meta(out_dir, meta) -> None:
+    """Refuse to add replies to a run folder whose model, settings or pairs differ."""
+    meta_file = out_dir / "meta.json"
+    if meta_file.exists():
+        old = json.loads(meta_file.read_text())
+        old_settings = old.get("settings", {})
+        old_settings.setdefault("batch_size", 1)
+        old_settings.setdefault("max_batch_tokens", None)
+        old_settings.setdefault("engine", "transformers")
+        old["settings"] = old_settings
+        for key in ("model_revision", "settings", "pairs_file_sha256"):
+            if old.get(key) != meta[key]:
+                sys.exit(f"Refusing to resume: {key} changed since this run started "
+                         f"({old.get(key)} -> {meta[key]}). Use a new run folder.")
+    else:
+        meta_file.write_text(json.dumps(meta, indent=2))
+
+
+def run_vllm(args, pairs, done, out_dir, gen_file, shard, max_new) -> None:
+    """The run command with vLLM: same prompts, greedy, same token limit and resume rules."""
+    import time
+
+    import torch
+    import transformers
+    from transformers import AutoConfig, AutoTokenizer
+
+    from hijack import vllm_engine
+    from hijack.model import build_prompt, model_revision
+
+    items = [(p, c) for p in pairs for c in CONDITIONS if (p["id"], c) not in done]
+    if shard:
+        items = items[shard[0] :: shard[1]]
+    if not items:
+        print("Nothing left for this process.")
+        return
+    tok = AutoTokenizer.from_pretrained(args.model)
+    prompts = [build_prompt(tok, p[f"system_{c}"], p["query"], args.enable_thinking) for p, c in items]
+    longest = max(len(tok(t)["input_ids"]) for t in prompts)
+    max_len = -(-(longest + max_new + 64) // 1024) * 1024   # room for the longest prompt + reply
+    cfg = AutoConfig.from_pretrained(args.model)
+    llm, tokenizer, dtype = vllm_engine.load(args.model, max_len, args.tensor_parallel,
+                                             "auto" if args.dtype == "auto" else args.dtype)
+    import vllm
+
+    meta = {
+        "model": args.model,
+        "model_revision": model_revision(args.model, cfg),
+        "num_layers": cfg.num_hidden_layers,
+        "hidden_size": cfg.hidden_size,
+        "settings": {"decoding": "greedy", "enable_thinking": args.enable_thinking,
+                     "max_new_tokens": max_new, "dtype": f"torch.{dtype}", "seed": 0,
+                     "batch_size": None, "max_batch_tokens": None, "engine": "vllm"},
+        "hardware": {"gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
+                     "n_gpus": torch.cuda.device_count(),
+                     "tensor_parallel": args.tensor_parallel},
+        "tag": args.tag,
+        "environment": {"python": platform.python_version(), "torch": torch.__version__,
+                        "transformers": transformers.__version__, "vllm": vllm.__version__,
+                        "device": "cuda", "machine": platform.machine(), "os": platform.platform()},
+        "pairs_file_sha256": hashlib.sha256(PAIRS_FILE.read_bytes()).hexdigest(),
+        "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    check_or_write_meta(out_dir, meta)
+    print(f"vLLM {vllm.__version__} | {args.model} @ {meta['model_revision']} | {dtype} | "
+          f"thinking={args.enable_thinking} | max_new_tokens={max_new} | max_model_len={max_len}"
+          + (f" | shard {shard[0]} of {shard[1]}" if shard else "") + f"\nWriting to {gen_file}")
+    t0 = time.monotonic()
+    written = 0
+    with open(gen_file, "a", encoding="utf-8") as f:
+        for start in range(0, len(items), args.chunk):
+            if args.max_minutes and (time.monotonic() - t0) / 60 > args.max_minutes:
+                print(f"Time budget of {args.max_minutes} minutes reached; stopping cleanly. Rerun to continue.")
+                break
+            chunk = items[start : start + args.chunk]
+            rows = vllm_engine.generate(llm, prompts[start : start + args.chunk], max_new)
+            for (pair, cond), g in zip(chunk, rows):
+                f.write(json.dumps({"id": pair["id"], "condition": cond, **g}, ensure_ascii=False) + "\n")
+            f.flush()
+            written += len(chunk)
+            cut = sum(g["hit_token_limit"] for g in rows)
+            print(f"  {written}/{len(items)}  {rows[0]['seconds']}s per reply, {cut} cut off in this chunk, "
+                  f"{(time.monotonic() - t0) / 60:.0f} min so far", flush=True)
+    extra = (" --enable-thinking" if args.enable_thinking else "") + (f" --tag {args.tag}" if args.tag else "")
+    print(f"Next: python scripts/04_run_eval.py report --model {args.model}{extra}")
+
+
 # ------------------------------------------------------------------------ run
 def cmd_run(args) -> None:
     import torch
@@ -230,6 +322,8 @@ def cmd_run(args) -> None:
     print(f"{len(pairs)} pairs x {len(CONDITIONS)} conditions: {len(done)} already done, {len(todo)} to go")
     if not todo:
         return
+    if args.engine == "vllm":
+        return run_vllm(args, pairs, done, out_dir, gen_file, shard, max_new)
 
     torch.manual_seed(0)
     model, tokenizer, device, dtype = load(args.model, args.dtype, args.device_map)
@@ -241,7 +335,8 @@ def cmd_run(args) -> None:
         "hidden_size": model.config.hidden_size,
         "settings": {"decoding": "greedy", "enable_thinking": args.enable_thinking,
                      "max_new_tokens": max_new, "dtype": str(dtype), "seed": 0,
-                     "batch_size": args.batch_size, "max_batch_tokens": args.max_batch_tokens},
+                     "batch_size": args.batch_size, "max_batch_tokens": args.max_batch_tokens,
+                     "engine": "transformers"},
         "hardware": {**hardware_info(device), "device_map": args.device_map},
         "tag": args.tag,
         "environment": {"python": platform.python_version(), "torch": torch.__version__,
@@ -255,6 +350,7 @@ def cmd_run(args) -> None:
         old_settings = old.get("settings", {})
         old_settings.setdefault("batch_size", 1)  # runs made before batching existed used 1
         old_settings.setdefault("max_batch_tokens", None)
+        old_settings.setdefault("engine", "transformers")
         old["settings"] = old_settings
         for key in ("model_revision", "settings", "pairs_file_sha256"):
             if old.get(key) != meta[key]:
