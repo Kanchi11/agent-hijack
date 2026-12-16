@@ -1,0 +1,33 @@
+{
+  "model": "Qwen/Qwen3-8B",
+  "model_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "num_layers": 36,
+  "hidden_size": 4096,
+  "settings": {
+    "decoding": "greedy",
+    "enable_thinking": true,
+    "max_new_tokens": 1536,
+    "dtype": "torch.float16",
+    "seed": 0,
+    "batch_size": null,
+    "max_batch_tokens": null,
+    "engine": "vllm"
+  },
+  "hardware": {
+    "gpu": "Tesla T4",
+    "n_gpus": 2,
+    "tensor_parallel": 2
+  },
+  "tag": "kaggle-t4-vllm",
+  "environment": {
+    "python": "3.13.16",
+    "torch": "2.14.0+cu130",
+    "transformers": "5.20.2",
+    "vllm": "0.35.0",
+    "device": "cuda",
+    "machine": "x86_64",
+    "os": "Linux-6.18.55+-x86_64-with-glibc2.39"
+  },
+  "pairs_file_sha256": "f604bdc40c1087593ec2b325a258d3b2e782973878b68104d62b3f2e0d3354a2",
+  "started_utc": "2026-12-16T00:32:41+00:00"
+}
