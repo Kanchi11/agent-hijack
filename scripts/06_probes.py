@@ -127,7 +127,12 @@ def main() -> None:
     t0 = time.monotonic()
 
     index = read_jsonl(acts / "index.jsonl")
-    feats = {"last": np.load(acts / "last.npy", mmap_mode="r"), "mean": np.load(acts / "mean.npy", mmap_mode="r")}
+    feats = {pos: np.load(acts / f"{pos}.npy", mmap_mode="r")
+             for pos in ("last", "mean") if (acts / f"{pos}.npy").exists()}
+    if "last" not in feats:
+        sys.exit(f"{acts / 'last.npy'} not found")
+    if "mean" not in feats:
+        print("mean.npy not found: using last-token activations only", flush=True)
     n_layers = feats["last"].shape[1]
     scored = {r["id"]: r for r in read_jsonl(args.scored)}
     pairs = {p["id"]: p for p in read_jsonl(PAIRS_FILE)}
@@ -155,6 +160,10 @@ def main() -> None:
                            "test_servers": sorted(held_out), "acts": acts.name, "scored": args.scored},
               "questions": {}}
     earlier = json.loads(Path(args.reuse_best).read_text())["questions"] if args.reuse_best else None
+    if earlier:
+        need = {v["best"]["position"] for v in earlier.values()} - set(feats)
+        if need:
+            sys.exit(f"the earlier run chose {sorted(need)} activations, which are not in {acts}")
     preds = {}
     print(f"{len(index)} prompts, {n_layers} layers, dev servers {len(set(servers) - held_out)}, "
           f"test servers {len(held_out)}", flush=True)
