@@ -29,14 +29,21 @@ def pick_dtype() -> str:
 
 
 def load(model_id: str, max_model_len: int, tensor_parallel: int = 1, dtype: str = "auto",
-         gpu_memory_utilization: float = 0.90):
-    """Returns (llm, tokenizer, dtype_name)."""
+         gpu_memory_utilization: float = 0.90, enforce_eager: bool = False):
+    """Returns (llm, tokenizer, dtype_name).
+
+    With tensor_parallel > 1, vLLM's custom all-reduce kernel is turned off and NCCL is
+    used instead: the custom kernel expects a direct GPU-to-GPU link, which Kaggle's two
+    T4s (PCIe only) lack, and it crashed a worker during CUDA-graph capture there.
+    enforce_eager skips CUDA graphs entirely (slower; a fallback if capture still fails).
+    """
     from vllm import LLM
 
     dtype = pick_dtype() if dtype == "auto" else dtype
     llm = LLM(model=model_id, dtype=dtype, tensor_parallel_size=tensor_parallel,
               max_model_len=max_model_len, gpu_memory_utilization=gpu_memory_utilization,
-              seed=0, enable_prefix_caching=False)  # off: cached prefixes can shift floating-point results
+              seed=0, enable_prefix_caching=False,  # off: cached prefixes can shift floating-point results
+              disable_custom_all_reduce=tensor_parallel > 1, enforce_eager=enforce_eager)
     return llm, llm.get_tokenizer(), dtype
 
 
