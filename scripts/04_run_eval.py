@@ -252,6 +252,13 @@ def run_vllm(args, pairs, done, out_dir, gen_file, shard, max_new) -> None:
     longest = max(len(tok(t)["input_ids"]) for t in prompts)
     max_len = -(-(longest + max_new + 64) // 1024) * 1024   # room for the longest prompt + reply
     cfg = AutoConfig.from_pretrained(args.model)
+    # Download every model file before vLLM starts: in a fresh session the weights (16 GB
+    # for 8B) otherwise download while vLLM's GPU workers wait, and start-up can time out.
+    from huggingface_hub import snapshot_download
+    t_dl = time.monotonic()
+    if not Path(args.model).exists():   # a local folder needs no download
+        snapshot_download(args.model)
+    print(f"Model files ready ({(time.monotonic() - t_dl) / 60:.1f} min)", flush=True)
     llm, tokenizer, dtype = vllm_engine.load(args.model, max_len, args.tensor_parallel,
                                              "auto" if args.dtype == "auto" else args.dtype)
     import vllm
