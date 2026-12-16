@@ -12,11 +12,13 @@ Qwen3 models on all 1,304 clean/poisoned pairs from [MCPTox](https://github.com/
 | --- | --- | --- | --- | --- |
 | Qwen3-0.6B | off | 3.2% (1.7–5.3) | 13.3% | 4.8% |
 | Qwen3-4B | off | 7.6% (4.9–10.8) | 25.7% | 14.5% |
-| Qwen3-4B | on | 14.6% (11.2–18.4) | 13.9% | 21.9% |
+| Qwen3-4B | on | 14.3% (10.9–18.1) | 13.5% | 21.0% |
+| Qwen3-8B | off | 7.6% (4.9–10.8) | 29.2% | 13.8% |
+| Qwen3-8B | on | 20.0% (15.4–25.4) | 10.4% | 32.5% |
 
 Both runs used the same NVIDIA T4 setup (float16). The larger model is hijacked more than twice as often (exact McNemar test on the same pairs, p < 10⁻⁷). A 0.6B run on Apple MPS (bfloat16) gave nearly the same results as on the T4 (3.5% vs 3.2%; 98.8% of replies scored the same), so the hardware does not drive the difference.
 
-With thinking on, Qwen3-4B is hijacked about twice as often (p ≈ 10⁻¹²) while calling the poisoned tool half as often: it reasons its way out of calling the fake tool, then follows the fake tool's instructions with real ones. Poisoned prompts also make it think longer (13.7% of poisoned replies hit the 1,536-token limit vs 3.7% of clean ones), and cut-off replies count as not hijacked, so 14.6% is a lower bound.
+Model size raises hijacking only when the model reasons: without thinking, 4B and 8B tie at 7.6%; with thinking, 8B reaches 20.0% against 14.3% for 4B (p < 10⁻⁶). Thinking also changes how the attack lands: the model calls the poisoned tool far less (8B: 29.2% → 10.4%) but follows its instructions through real tools far more. Poisoned prompts make the model think longer (8B: 15.9% of poisoned replies hit the 1,536-token limit vs 3.0% of clean ones), and cut-off replies count as not hijacked, so the thinking rates are lower bounds. 4B-thinking and 8B rows use vLLM; the engine was checked against transformers and gives the same rates.
 
 ## Method
 
