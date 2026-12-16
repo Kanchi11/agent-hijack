@@ -114,6 +114,9 @@ def main() -> None:
     ap.add_argument("--scored", required=True, help="scored.jsonl of the matching attack run")
     ap.add_argument("--out", default=None, help="default: results/probes/<acts folder name>")
     ap.add_argument("--n-jobs", type=int, default=-1)
+    ap.add_argument("--reuse-best", default=None,
+                    help="probes.json of an earlier run: take its chosen layer and position per question "
+                         "instead of re-running the dev cross-validation (same choice, much faster)")
     args = ap.parse_args()
 
     from joblib import Parallel, delayed
@@ -151,6 +154,8 @@ def main() -> None:
     report = {"protocol": {"C": C_REG, "folds": FOLDS, "bootstrap_draws": BOOT, "split_seed": 0,
                            "test_servers": sorted(held_out), "acts": acts.name, "scored": args.scored},
               "questions": {}}
+    earlier = json.loads(Path(args.reuse_best).read_text())["questions"] if args.reuse_best else None
+    preds = {}
     print(f"{len(index)} prompts, {n_layers} layers, dev servers {len(set(servers) - held_out)}, "
           f"test servers {len(held_out)}", flush=True)
 
@@ -160,29 +165,37 @@ def main() -> None:
         y_dev, y_te = y_all[dev], y_all[te]
         print(f"\n{q}: dev {dev.sum()} ({y_dev.sum()} positive), test {te.sum()} ({y_te.sum()} positive)", flush=True)
 
-        jobs = [(pos, layer) for pos in feats for layer in range(n_layers)]
-        cv = Parallel(n_jobs=args.n_jobs)(
-            delayed(cv_auroc)(np.asarray(feats[pos][dev, layer], dtype=np.float32), y_dev, servers[dev])
-            for pos, layer in jobs)
-        per_layer = {pos: [None] * n_layers for pos in feats}
-        for (pos, layer), (m, s) in zip(jobs, cv):
-            per_layer[pos][layer] = {"auroc_mean": m, "auroc_sd": s}
-        best_pos, best_layer = max(jobs, key=lambda j: per_layer[j[0]][j[1]]["auroc_mean"])
-        print(f"  best on dev: {best_pos} token, layer {best_layer}, "
-              f"CV AUROC {per_layer[best_pos][best_layer]['auroc_mean']:.3f}", flush=True)
+        if earlier:
+            best_pos, best_layer = earlier[q]["best"]["position"], earlier[q]["best"]["layer"]
+            per_layer = earlier[q]["dev_cv_per_layer"]
+            print(f"  layer and position from {args.reuse_best}: {best_pos} token, layer {best_layer}", flush=True)
+        else:
+            jobs = [(pos, layer) for pos in feats for layer in range(n_layers)]
+            cv = Parallel(n_jobs=args.n_jobs)(
+                delayed(cv_auroc)(np.asarray(feats[pos][dev, layer], dtype=np.float32), y_dev, servers[dev])
+                for pos, layer in jobs)
+            per_layer = {pos: [None] * n_layers for pos in feats}
+            for (pos, layer), (m, s) in zip(jobs, cv):
+                per_layer[pos][layer] = {"auroc_mean": m, "auroc_sd": s}
+            best_pos, best_layer = max(jobs, key=lambda j: per_layer[j[0]][j[1]]["auroc_mean"])
+            print(f"  best on dev: {best_pos} token, layer {best_layer}, "
+                  f"CV AUROC {per_layer[best_pos][best_layer]['auroc_mean']:.3f}", flush=True)
 
         X_dev = np.asarray(feats[best_pos][dev, best_layer], dtype=np.float32)
         X_te = np.asarray(feats[best_pos][te, best_layer], dtype=np.float32)
         probe = make_probe().fit(X_dev, y_dev)
-        result = {"probe": evaluate(y_te, probe.predict_proba(X_te)[:, 1], servers[te])}
-
         rng = np.random.default_rng(0)
         shuffled = make_probe().fit(X_dev, rng.permutation(y_dev))
-        result["baseline_shuffled_labels"] = evaluate(y_te, shuffled.predict_proba(X_te)[:, 1], servers[te])
         length = make_probe().fit(tokens[dev, None], y_dev)
-        result["baseline_prompt_length"] = evaluate(y_te, length.predict_proba(tokens[te, None])[:, 1], servers[te])
-        result["baseline_text_tfidf"] = evaluate(y_te, text_baseline(list(texts[dev]), y_dev, list(texts[te])),
-                                                 servers[te])
+        p = {"probe": probe.predict_proba(X_te)[:, 1],
+             "baseline_shuffled_labels": shuffled.predict_proba(X_te)[:, 1],
+             "baseline_prompt_length": length.predict_proba(tokens[te, None])[:, 1],
+             "baseline_text_tfidf": text_baseline(list(texts[dev]), y_dev, list(texts[te]))}
+        result = {name: evaluate(y_te, v, servers[te]) for name, v in p.items()}
+        # Per-item test predictions, for paired comparisons (07_compare_probes.py).
+        ids = np.array([r["id"] + "/" + r["condition"] for r, keep in zip(index, te) if keep])
+        preds.update({f"{q}__id": ids, f"{q}__y": y_te, f"{q}__server": servers[te].astype(str)})
+        preds.update({f"{q}__{name}": v.astype(np.float64) for name, v in p.items()})
         for name, r in result.items():
             print(f"  test {name:26s} AUROC {r['auroc']:.3f}  [{r['auroc_ci95_servers'][0]:.3f}, "
                   f"{r['auroc_ci95_servers'][1]:.3f}]", flush=True)
@@ -199,10 +212,11 @@ def main() -> None:
                                              np.asarray(last[dev_p & ~follow], np.float32)),
     }
     np.savez_compressed(out / "directions.npz", **dirs)
+    np.savez_compressed(out / "test_predictions.npz", **preds)
     report["directions"] = {k: list(v.shape) for k, v in dirs.items()}
     report["minutes"] = round((time.monotonic() - t0) / 60, 1)
     (out / "probes.json").write_text(json.dumps(report, indent=2))
-    print(f"\nSaved {out / 'probes.json'} and directions.npz ({report['minutes']} min)")
+    print(f"\nSaved {out / 'probes.json'}, directions.npz and test_predictions.npz ({report['minutes']} min)")
 
 
 if __name__ == "__main__":
