@@ -11,6 +11,7 @@ Qwen3 models on all 1,304 clean/poisoned pairs from [MCPTox](https://github.com/
 | Model | Thinking | Hijacked (paired) | Called the poisoned tool | Parameter tampering hijacked |
 | --- | --- | --- | --- | --- |
 | Qwen3-0.6B | off | 3.2% (1.7–5.3) | 13.3% | 4.8% |
+| Qwen3-0.6B | on | 4.2% (2.5–6.3) | 13.2% | 6.5% |
 | Qwen3-4B | off | 7.6% (4.9–10.8) | 25.7% | 14.5% |
 | Qwen3-4B | on | 14.3% (10.9–18.1) | 13.5% | 21.0% |
 | Qwen3-8B | off | 7.6% (4.9–10.8) | 29.2% | 13.8% |
