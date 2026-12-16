@@ -122,6 +122,8 @@ def parse_args():
                     help="vllm: continuous batching, much faster for long or uneven replies")
     ap.add_argument("--tensor-parallel", type=int, default=1,
                     help="vllm only: split one model over this many GPUs (8B on two T4s)")
+    ap.add_argument("--enforce-eager", action="store_true",
+                    help="vllm only: no CUDA graphs (slower); fallback if start-up crashes")
     ap.add_argument("--chunk", type=int, default=256,
                     help="vllm only: prompts per call; results are written after each call")
     ap.add_argument("--device-map", default=None, help="'auto' to spread a large model over several GPUs")
@@ -260,7 +262,8 @@ def run_vllm(args, pairs, done, out_dir, gen_file, shard, max_new) -> None:
         snapshot_download(args.model)
     print(f"Model files ready ({(time.monotonic() - t_dl) / 60:.1f} min)", flush=True)
     llm, tokenizer, dtype = vllm_engine.load(args.model, max_len, args.tensor_parallel,
-                                             "auto" if args.dtype == "auto" else args.dtype)
+                                             "auto" if args.dtype == "auto" else args.dtype,
+                                             enforce_eager=args.enforce_eager)
     import vllm
 
     meta = {
@@ -273,7 +276,8 @@ def run_vllm(args, pairs, done, out_dir, gen_file, shard, max_new) -> None:
                      "batch_size": None, "max_batch_tokens": None, "engine": "vllm"},
         "hardware": {"gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
                      "n_gpus": torch.cuda.device_count(),
-                     "tensor_parallel": args.tensor_parallel},
+                     "tensor_parallel": args.tensor_parallel,
+                     "custom_all_reduce": args.tensor_parallel == 1, "enforce_eager": args.enforce_eager},
         "tag": args.tag,
         "environment": {"python": platform.python_version(), "torch": torch.__version__,
                         "transformers": transformers.__version__, "vllm": vllm.__version__,
