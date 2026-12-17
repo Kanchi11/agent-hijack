@@ -146,6 +146,15 @@ def main() -> None:
     mean = np.lib.format.open_memmap(out / "mean.npy", mode=mode, dtype=np.float16, shape=shape)
     if last.shape != shape:
         raise SystemExit(f"{out} holds a different run ({last.shape} vs {shape}); delete it to start over")
+    if resume:
+        # A copied-back progress file can name rows whose data never arrived (an upload cut
+        # off mid-way): keep only rows that really hold activations in both arrays.
+        mid = n_layers // 2
+        claimed = sorted(done_rows)
+        real = {i for i in claimed if np.any(last[i, mid] != 0) and np.any(mean[i, mid] != 0)}
+        if len(real) < len(claimed):
+            print(f"{len(claimed) - len(real)} rows marked done hold no data: extracting them again", flush=True)
+        done_rows = real
     todo = [i for i in range(len(rows)) if i not in done_rows]
     batches = [[todo[j] for j in b] for b in length_batches([lengths[i] for i in todo], args.max_batch_tokens, args.max_batch)]
     if resume:
