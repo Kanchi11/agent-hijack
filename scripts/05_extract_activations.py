@@ -85,6 +85,33 @@ def forward_states(model, tokenizer, texts, device):
     return last.cpu().numpy(), mean.cpu().numpy()
 
 
+def forward_chunked_ids(model, ids, chunk=2048):
+    """forward_states for one prompt, fed in chunks with a key-value cache.
+
+    Attention memory grows with chunk x prompt length instead of prompt length
+    squared, so a very long prompt fits where one full pass does not. The
+    activations are the same as one pass, up to floating-point rounding.
+    ``ids`` is a [1, tokens] tensor without padding.
+    """
+    import torch
+    from transformers import DynamicCache
+
+    cache = DynamicCache()
+    sums, last = None, None
+    with torch.inference_mode():
+        for start in range(0, ids.shape[1], chunk):
+            out = model(input_ids=ids[:, start:start + chunk], past_key_values=cache, use_cache=True,
+                        output_hidden_states=True)
+            part = [h.float().sum(dim=1) for h in out.hidden_states]  # per layer: [1, hidden]
+            sums = part if sums is None else [a + b for a, b in zip(sums, part)]
+            last = [h[:, -1, :].float() for h in out.hidden_states]
+            del out
+    n = ids.shape[1]
+    last = torch.stack(last, dim=1)
+    mean = torch.stack([s / n for s in sums], dim=1)
+    return last.cpu().numpy(), mean.cpu().numpy()
+
+
 def forward_splitting(model, tokenizer, texts, device):
     """forward_states, halving the batch on out-of-memory (retry outside the except)."""
     import torch
@@ -93,9 +120,13 @@ def forward_splitting(model, tokenizer, texts, device):
     try:
         return forward_states(model, tokenizer, texts, device)
     except torch.OutOfMemoryError:
-        if len(texts) == 1:
-            raise
         oom = True
+    if oom and len(texts) == 1:
+        gc.collect()
+        torch.cuda.empty_cache()
+        ids = tokenizer(texts, return_tensors="pt")["input_ids"].to(model.device)
+        print(f"  out of GPU memory on one prompt of {ids.shape[1]} tokens; feeding it in chunks", flush=True)
+        return forward_chunked_ids(model, ids)
     if oom:
         gc.collect()
         torch.cuda.empty_cache()
@@ -146,6 +177,15 @@ def main() -> None:
     mean = np.lib.format.open_memmap(out / "mean.npy", mode=mode, dtype=np.float16, shape=shape)
     if last.shape != shape:
         raise SystemExit(f"{out} holds a different run ({last.shape} vs {shape}); delete it to start over")
+    if resume:
+        # A copied-back progress file can name rows whose data never arrived (an upload cut
+        # off mid-way): keep only rows that really hold activations in both arrays.
+        mid = n_layers // 2
+        claimed = sorted(done_rows)
+        real = {i for i in claimed if np.any(last[i, mid] != 0) and np.any(mean[i, mid] != 0)}
+        if len(real) < len(claimed):
+            print(f"{len(claimed) - len(real)} rows marked done hold no data: extracting them again", flush=True)
+        done_rows = real
     todo = [i for i in range(len(rows)) if i not in done_rows]
     batches = [[todo[j] for j in b] for b in length_batches([lengths[i] for i in todo], args.max_batch_tokens, args.max_batch)]
     if resume:

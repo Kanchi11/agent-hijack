@@ -133,6 +133,12 @@ def main() -> None:
         sys.exit(f"{acts / 'last.npy'} not found")
     if "mean" not in feats:
         print("mean.npy not found: using last-token activations only", flush=True)
+    # Refuse incomplete activations: an interrupted extraction or copy leaves rows of zeros.
+    for pos, arr in feats.items():
+        empty = int((~np.any(np.asarray(arr[:, arr.shape[1] // 2]) != 0, axis=1)).sum())
+        if empty:
+            sys.exit(f"{acts / (pos + '.npy')} has {empty} of {arr.shape[0]} rows that are all zeros: "
+                     "the extraction or its copy is incomplete. Extract again.")
     n_layers = feats["last"].shape[1]
     scored = {r["id"]: r for r in read_jsonl(args.scored)}
     pairs = {p["id"]: p for p in read_jsonl(PAIRS_FILE)}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 
@@ -99,7 +100,8 @@ def generate(model, tokenizer, prompt: str, device: str, max_new_tokens: int) ->
 
 
 @torch.inference_mode()
-def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_tokens: int) -> list[dict]:
+def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_tokens: int,
+                   around=None) -> list[dict]:
     """Greedy generation for several prompts at once, padded on the left.
 
     Batching is much faster on a GPU. Padding can change the arithmetic very
@@ -114,12 +116,15 @@ def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_to
                        pad_to_multiple_of=pad8).to(_input_device(model, device))
     width = inputs["input_ids"].shape[1]
     start = time.perf_counter()
-    out = model.generate(
-        **inputs,
-        max_new_tokens=max_new_tokens,
-        do_sample=False,
-        pad_token_id=tokenizer.pad_token_id,
-    )
+    # around(inputs) may return a context manager wrapping generation, e.g.
+    # activation steering that needs the padded batch's attention mask.
+    with around(inputs) if around else contextlib.nullcontext():
+        out = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,
+            pad_token_id=tokenizer.pad_token_id,
+        )
     seconds = (time.perf_counter() - start) / len(prompts)
     eos_ids = set(tokenizer.all_special_ids) & {tokenizer.eos_token_id, *(model.generation_config.eos_token_id
                                                   if isinstance(model.generation_config.eos_token_id, list)
