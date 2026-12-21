@@ -16,10 +16,10 @@
     "n_gpus": 1
   },
   "environment": {
-    "python": "3.13.18",
-    "torch": "2.14.1+cu130",
-    "transformers": "5.24.1"
+    "python": "3.13.16",
+    "torch": "2.11.0+cu130",
+    "transformers": "5.20.2"
   },
-  "minutes": 34.9,
-  "finished_utc": "2026-12-16T17:21:56+00:00"
+  "minutes": 4.7,
+  "finished_utc": "2026-12-21T16:38:58+00:00"
 }
