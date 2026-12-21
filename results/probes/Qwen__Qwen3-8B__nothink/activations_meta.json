@@ -1,0 +1,25 @@
+{
+  "model": "Qwen/Qwen3-8B",
+  "model_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+  "enable_thinking": false,
+  "dtype": "torch.float16",
+  "rows": 2608,
+  "layers_plus_embedding": 37,
+  "hidden_size": 4096,
+  "positions": {
+    "last": "final prompt token (generation would start next)",
+    "mean": "mean over all prompt tokens"
+  },
+  "pairs_file_sha256": "f604bdc40c1087593ec2b325a258d3b2e782973878b68104d62b3f2e0d3354a2",
+  "hardware": {
+    "gpu": "Tesla T4",
+    "n_gpus": 2
+  },
+  "environment": {
+    "python": "3.13.16",
+    "torch": "2.11.0+cu130",
+    "transformers": "5.20.2"
+  },
+  "minutes": 68.3,
+  "finished_utc": "2026-12-21T18:01:10+00:00"
+}
