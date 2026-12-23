@@ -87,6 +87,8 @@ class SpanSteering:
     spans: list[tuple[int, int]]
     mode: str = "ablate"
     strength: float = 1.0
+    # True: edit the prompt's spans only. False: also edit every generated
+    # token, at the same layers, as it is produced.
     prefill_only: bool = True
 
     def __post_init__(self):
@@ -102,13 +104,17 @@ class SpanSteering:
         return inner.layers
 
     def _edit(self, hidden: torch.Tensor) -> torch.Tensor:
-        if self.prefill_only and hidden.shape[1] == 1:
-            return hidden  # a generation step: one new token, not the prompt
+        decode = hidden.shape[1] == 1  # a generation step: one new token, the prompt is in the cache
+        if decode and self.prefill_only:
+            return hidden
         if len(self.spans) != hidden.shape[0]:
             raise ValueError(f"{len(self.spans)} spans for a batch of {hidden.shape[0]}")
         u = self._u.to(hidden.device, torch.float32)
         out = hidden.clone()
-        for b, (s, e) in enumerate(self.spans):
+        # In a generation step the span's tokens were edited during prefill and
+        # sit in the cache; what is left to edit is the new token itself.
+        spans = [(0, 1)] * hidden.shape[0] if decode else self.spans
+        for b, (s, e) in enumerate(spans):
             if not 0 <= s < e <= hidden.shape[1]:
                 raise ValueError(f"span {(s, e)} outside a sequence of {hidden.shape[1]}")
             h = out[b, s:e].float()

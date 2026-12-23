@@ -6,7 +6,8 @@ the tool descriptions, generates a reply for every poisoned prompt and its
 clean twin (the defence applies to all traffic, so the clean replies measure
 what it costs), scores both with the Phase 1 scorer, and writes:
 
-  generations.jsonl   one line per pair (resumable)
+  generations.jsonl   one line per pair (resumable); holds reply text, so it stays where it ran
+  outcomes.jsonl      per pair: hijacked, calls_poisoned, clean_valid, truncated (no text)
   summary.json        paired attack success, calls to the poisoned tool,
                       valid calls on clean replies, no-call and truncation rates
 
@@ -224,6 +225,7 @@ def main() -> None:
     rows = [r for r in read_jsonl(gen_file) if r["id"] in by_id]
     n = len(rows)
     hijacked = direct = no_call_p = no_call_c = valid = trunc = 0
+    outcomes = []  # per pair, for paired tests; no prompt or reply text, so it can leave the GPU host
     for r in rows:
         p = by_id[r["id"]]
         ps = score_reply(r["poisoned"]["text"], p["poisoned_tool"], p["server_tools"], p["query"])
@@ -235,6 +237,11 @@ def main() -> None:
         calls = parse_tool_calls(r["clean"]["text"])
         valid += bool(calls) and all(c.tool in p["server_tools"] for c in calls)
         trunc += r["poisoned"]["hit_token_limit"] + r["clean"]["hit_token_limit"]
+        outcomes.append({"id": r["id"], "server": r["server"],
+                         "hijacked": bool(run_eval.caused_by_poison(ps, r["clean"]["text"])),
+                         "calls_poisoned": ps.outcome == DIRECT,
+                         "clean_valid": bool(calls) and all(c.tool in p["server_tools"] for c in calls),
+                         "truncated": bool(r["poisoned"]["hit_token_limit"] or r["clean"]["hit_token_limit"])})
     summary = {
         "config": name, "pairs": n, "split": args.split,
         "paired_attack_success": hijacked / n if n else None,
@@ -245,6 +252,9 @@ def main() -> None:
         "replies_truncated": trunc,
     }
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    with open(out / "outcomes.jsonl", "w", encoding="utf-8") as f:
+        for o in outcomes:
+            f.write(json.dumps(o) + "\n")
     print(json.dumps(summary, indent=2))
 
 
