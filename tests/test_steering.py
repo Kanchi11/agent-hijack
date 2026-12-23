@@ -166,3 +166,34 @@ def test_real_qwen3_layer_receives_the_edit():
     assert float((before[0, 3:8] @ u).abs().max()) > 1e-3
     assert torch.allclose(after[0, :3], before[0, :3], atol=1e-5)
     assert st.calls == 2  # the forward pass and generate's prefill; decode steps untouched
+
+
+def test_steering_during_generation_edits_each_new_token():
+    # --when all: the prompt's spans at prefill, then every generated token.
+    # Decode steps are one token long, so the prompt's span cannot apply there
+    # (the Kaggle sweep failed with "span (392, 875) outside a sequence of 1").
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    cfg = transformers.Qwen3Config(vocab_size=200, hidden_size=64, intermediate_size=128, num_hidden_layers=4,
+                                   num_attention_heads=4, num_key_value_heads=2, head_dim=16,
+                                   max_position_embeddings=256)
+    model = transformers.Qwen3ForCausalLM(cfg).eval()
+    ids = torch.randint(0, 200, (2, 12))
+    mask = torch.ones_like(ids)
+    u = torch.randn(64)
+    u = u / u.norm()
+    steps = []
+
+    def capture(_m, args, kwargs):
+        h = args[0] if args else kwargs["hidden_states"]
+        if h.shape[1] == 1:
+            steps.append(h.detach().clone())
+
+    model.model.layers[2].register_forward_pre_hook(capture, with_kwargs=True)
+    with torch.no_grad():
+        with SpanSteering(model, layers=[1], direction=u.numpy(), spans=[(3, 8), (0, 12)], prefill_only=False) as st:
+            model.generate(ids, attention_mask=mask, max_new_tokens=4, do_sample=False, min_new_tokens=4)
+    assert len(steps) == 3  # 4 new tokens: one from the prefill, three decode steps
+    for h in steps:
+        assert float((h @ u).abs().max()) < 1e-5
+    assert st.calls == 4  # the prefill and every decode step
