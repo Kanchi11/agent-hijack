@@ -101,7 +101,7 @@ def generate(model, tokenizer, prompt: str, device: str, max_new_tokens: int) ->
 
 @torch.inference_mode()
 def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_tokens: int,
-                   around=None) -> list[dict]:
+                   around=None, pad_multiple: int | None = None) -> list[dict]:
     """Greedy generation for several prompts at once, padded on the left.
 
     Batching is much faster on a GPU. Padding can change the arithmetic very
@@ -111,7 +111,9 @@ def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_to
     # Padding a batch to a multiple of 8 keeps the attention mask aligned so CUDA can use its
     # memory-efficient attention kernel instead of the plain one that stores the whole
     # prompt-by-prompt attention matrix (which ran out of memory on a 16 GB T4).
-    pad8 = 8 if len(prompts) > 1 else None
+    # A single prompt is left unpadded by default, as in the Phase 1 runs; pass pad_multiple=8 to pad
+    # it too (the steering runs do, since length-grouped batches put the longest prompts on their own).
+    pad8 = pad_multiple or (8 if len(prompts) > 1 else None)
     inputs = tokenizer(prompts, return_tensors="pt", padding=True,
                        pad_to_multiple_of=pad8).to(_input_device(model, device))
     width = inputs["input_ids"].shape[1]

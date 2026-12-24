@@ -226,7 +226,8 @@ def main() -> None:
             for condition in ("poisoned", "clean"):
                 prompts, spans = zip(*(prompt_and_span(tokenizer, p, condition, args) for p in batch))
                 around = steering_around(model, directions, list(spans), args)
-                replies[condition] = generate_batch(model, tokenizer, list(prompts), device, max_new, around=around)
+                replies[condition] = generate_batch(model, tokenizer, list(prompts), device, max_new, around=around,
+                                                     pad_multiple=8)
             for j, p in enumerate(batch):
                 rec = {"id": p["id"], "server": p["server"]}
                 for condition in ("poisoned", "clean"):

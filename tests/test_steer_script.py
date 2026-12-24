@@ -94,3 +94,20 @@ def test_length_batches_keeps_every_row():
     from hijack.batching import length_batches
     assert length_batches([5, 1, 9, 3], 10, 8) == [[1, 3], [0], [2]]
     assert length_batches([50], 10, 8) == [[0]]
+
+
+def test_single_prompt_batches_are_padded_to_eight(steer, setup):
+    """Length-grouped batches put the longest prompts on their own; they must still be padded
+    to a multiple of 8, or CUDA falls back to attention that stores the whole score matrix."""
+    pairs, model, tok = setup
+    from hijack.model import generate_batch
+    prompt, span = steer.prompt_and_span(tok, pairs[0], "poisoned", args())
+    seen = []
+    def around(inputs):
+        seen.append(inputs["input_ids"].shape[1])
+        import contextlib
+        return contextlib.nullcontext()
+    generate_batch(model, tok, [prompt], "cpu", 2, around=around, pad_multiple=8)
+    assert seen[0] % 8 == 0
+    generate_batch(model, tok, [prompt], "cpu", 2, around=around)
+    assert seen[1] == len(tok(prompt, add_special_tokens=False)["input_ids"])
