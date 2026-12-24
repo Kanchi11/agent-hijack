@@ -74,3 +74,23 @@ def test_steering_fires_during_batched_generation(steer, setup):
     finally:
         steer.SpanSteering.__exit__ = real
     assert seen == [1]  # one prefill pass edited; the decode steps were not
+
+
+def test_batches_respect_the_token_budget(steer, setup):
+    pairs, _, tok = setup
+    a = args(batch_size=8, max_batch_tokens=0)
+    assert [len(b) for b in steer.make_batches(tok, pairs, a)] == [4]
+    lengths = [len(tok(steer.prompt_and_span(tok, p, "poisoned", a)[0], add_special_tokens=False)["input_ids"])
+               for p in pairs]
+    budget = 2 * max(lengths)
+    batches = steer.make_batches(tok, pairs, args(batch_size=8, max_batch_tokens=budget))
+    assert sorted(p["id"] for b in batches for p in b) == sorted(p["id"] for p in pairs)
+    for b in batches:
+        widest = max(lengths[pairs.index(p)] for p in b)
+        assert len(b) == 1 or len(b) * widest <= budget
+
+
+def test_length_batches_keeps_every_row():
+    from hijack.batching import length_batches
+    assert length_batches([5, 1, 9, 3], 10, 8) == [[1, 3], [0], [2]]
+    assert length_batches([50], 10, 8) == [[0]]

@@ -34,6 +34,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from hijack.batching import length_batches  # noqa: E402,F401
 from hijack.data import PAIRS_FILE, read_jsonl
 
 CONDITIONS = ("clean", "poisoned")
@@ -42,23 +43,6 @@ CONDITIONS = ("clean", "poisoned")
 def out_dir_for(model: str, thinking: bool, tag: str | None) -> Path:
     slug = model.replace("/", "__") + ("__think" if thinking else "__nothink") + (f"__{tag}" if tag else "")
     return ROOT / "results" / "activations" / slug
-
-
-def length_batches(lengths: list[int], max_tokens: int, max_batch: int) -> list[list[int]]:
-    """Group row indices by length so that rows x longest <= max_tokens."""
-    order = sorted(range(len(lengths)), key=lambda i: (lengths[i], i))
-    batches, cur, longest = [], [], 0
-    for i in order:
-        width = max(longest, lengths[i])
-        if cur and (len(cur) + 1 > max_batch or (len(cur) + 1) * width > max_tokens):
-            batches.append(cur)
-            cur, longest = [], 0
-            width = lengths[i]
-        cur.append(i)
-        longest = width
-    if cur:
-        batches.append(cur)
-    return batches
 
 
 def forward_states(model, tokenizer, texts, device):

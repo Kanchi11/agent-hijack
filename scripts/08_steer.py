@@ -39,6 +39,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from hijack.batching import length_batches  # noqa: E402
 from hijack.data import read_jsonl  # noqa: E402
 from hijack.scoring import DIRECT, NO_CALL, parse_tool_calls, score_reply  # noqa: E402
 from hijack.splits import test_servers  # noqa: E402
@@ -69,6 +70,8 @@ def parse_args():
     ap.add_argument("--split", choices=["dev", "test"], default="dev")
     ap.add_argument("--limit", type=int, default=None, help="first N pairs of the split, in the fixed order")
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--max-batch-tokens", type=int, default=12000,
+                    help="cap on prompts x longest prompt per batch (0 = fixed batches of --batch-size)")
     ap.add_argument("--max-new-tokens", type=int, default=None)
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--seed", type=int, default=0)
@@ -117,6 +120,18 @@ def prompt_and_span(tokenizer, p, condition, args):
         raise ValueError(f"{p['id']}: system prompt not found once in the chat-formatted prompt")
     enc = tokenizer(prompt, return_offsets_mapping=True, add_special_tokens=False)
     return prompt, token_span(enc["offset_mapping"], at + cs, at + ce)
+
+
+def make_batches(tokenizer, todo, args):
+    """Batches of at most --batch-size pairs whose longest (poisoned) prompt keeps
+    pairs x longest within --max-batch-tokens, so long prompts cannot run a T4 out of
+    memory. Every configuration of a run gets the same batches, so paired
+    comparisons see the same padding."""
+    if not args.max_batch_tokens:
+        return [todo[i: i + args.batch_size] for i in range(0, len(todo), args.batch_size)]
+    lengths = [len(tokenizer(prompt_and_span(tokenizer, p, "poisoned", args)[0], add_special_tokens=False)["input_ids"])
+               for p in todo]
+    return [[todo[j] for j in b] for b in length_batches(lengths, args.max_batch_tokens, args.batch_size)]
 
 
 def run_eval_build(tokenizer, system, query, thinking):
@@ -204,8 +219,9 @@ def main() -> None:
 
     t0 = time.monotonic()
     with open(gen_file, "a", encoding="utf-8") as f:
-        for i in range(0, len(todo), args.batch_size):
-            batch = todo[i: i + args.batch_size]
+        batches = make_batches(tokenizer, todo, args)
+        finished = 0
+        for batch in batches:
             replies = {}
             for condition in ("poisoned", "clean"):
                 prompts, spans = zip(*(prompt_and_span(tokenizer, p, condition, args) for p in batch))
@@ -218,7 +234,8 @@ def main() -> None:
                     rec[condition] = {"text": r["text"], "hit_token_limit": r["hit_token_limit"]}
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f.flush()
-            print(f"  {min(i + args.batch_size, len(todo))}/{len(todo)}  {time.monotonic() - t0:.0f}s", flush=True)
+            finished += len(batch)
+            print(f"  {finished}/{len(todo)}  {time.monotonic() - t0:.0f}s", flush=True)
 
     # ---- score ----
     by_id = {p["id"]: p for p in pairs}
