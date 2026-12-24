@@ -1,0 +1,22 @@
+{
+  "model": "Qwen/Qwen3-4B",
+  "enable_thinking": false,
+  "acts": null,
+  "scored": null,
+  "direction": "none",
+  "layers": "",
+  "mode": "ablate",
+  "strength": 1.0,
+  "span": "tools",
+  "when": "prefill",
+  "prompt_defence": false,
+  "split": "dev",
+  "limit": 300,
+  "batch_size": 8,
+  "max_new_tokens": null,
+  "dtype": "float16",
+  "seed": 0,
+  "out": null,
+  "tiny_random": false,
+  "hidden": 2560
+}

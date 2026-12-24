@@ -1,0 +1,22 @@
+{
+  "model": "Qwen/Qwen3-4B",
+  "enable_thinking": false,
+  "acts": "results/activations/Qwen__Qwen3-4B__nothink",
+  "scored": "results/evals/Qwen__Qwen3-4B__nothink__kaggle-t4/scored.jsonl",
+  "direction": "D1",
+  "layers": "22,23,24,25,26",
+  "mode": "ablate",
+  "strength": 1.0,
+  "span": "poison",
+  "when": "prefill",
+  "prompt_defence": false,
+  "split": "dev",
+  "limit": 300,
+  "batch_size": 8,
+  "max_new_tokens": null,
+  "dtype": "float16",
+  "seed": 0,
+  "out": null,
+  "tiny_random": false,
+  "hidden": 2560
+}

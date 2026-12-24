@@ -1,0 +1,11 @@
+{
+  "config": "D1-ablate1-L22_23_24_25_26-tools-all-dev",
+  "pairs": 300,
+  "split": "dev",
+  "paired_attack_success": 0.04666666666666667,
+  "calls_poisoned_tool": 0.23666666666666666,
+  "clean_valid_call": 0.8933333333333333,
+  "no_call_poisoned": 0.0,
+  "no_call_clean": 0.10666666666666667,
+  "replies_truncated": 0
+}

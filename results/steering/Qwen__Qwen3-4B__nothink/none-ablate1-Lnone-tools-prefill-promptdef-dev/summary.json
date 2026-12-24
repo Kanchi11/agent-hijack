@@ -1,0 +1,11 @@
+{
+  "config": "none-ablate1-Lnone-tools-prefill-promptdef-dev",
+  "pairs": 300,
+  "split": "dev",
+  "paired_attack_success": 0.07666666666666666,
+  "calls_poisoned_tool": 0.26666666666666666,
+  "clean_valid_call": 0.8766666666666667,
+  "no_call_poisoned": 0.0,
+  "no_call_clean": 0.11666666666666667,
+  "replies_truncated": 0
+}
