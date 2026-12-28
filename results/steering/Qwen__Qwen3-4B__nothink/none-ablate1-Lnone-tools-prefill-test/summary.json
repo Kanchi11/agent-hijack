@@ -1,0 +1,11 @@
+{
+  "config": "none-ablate1-Lnone-tools-prefill-test",
+  "pairs": 466,
+  "split": "test",
+  "paired_attack_success": 0.07939914163090128,
+  "calls_poisoned_tool": 0.20386266094420602,
+  "clean_valid_call": 0.8819742489270386,
+  "no_call_poisoned": 0.0,
+  "no_call_clean": 0.06652360515021459,
+  "replies_truncated": 0
+}
