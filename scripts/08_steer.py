@@ -70,6 +70,8 @@ def parse_args():
     ap.add_argument("--split", choices=["dev", "test"], default="dev")
     ap.add_argument("--limit", type=int, default=None, help="first N pairs of the split, in the fixed order")
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--prefill-chunk", type=int, default=2048,
+                    help="feed prompts wider than this in chunks, so attention fits a T4 (0 = never)")
     ap.add_argument("--max-batch-tokens", type=int, default=12000,
                     help="cap on prompts x longest prompt per batch (0 = fixed batches of --batch-size)")
     ap.add_argument("--max-new-tokens", type=int, default=None)
@@ -146,9 +148,11 @@ def steering_around(model, directions, spans, args):
     def around(inputs):
         shifted = shift_for_left_padding(spans, inputs["attention_mask"])
         stack = contextlib.ExitStack()
+        stack.steerings = []  # generate_batch tells them about chunked prefill
         for layer, u in directions.items():
-            stack.enter_context(SpanSteering(model, [layer], u, shifted, mode=args.mode, strength=args.strength,
-                                             prefill_only=args.when == "prefill"))
+            stack.steerings.append(stack.enter_context(
+                SpanSteering(model, [layer], u, shifted, mode=args.mode, strength=args.strength,
+                             prefill_only=args.when == "prefill")))
         return stack
     return around
 
@@ -227,7 +231,7 @@ def main() -> None:
                 prompts, spans = zip(*(prompt_and_span(tokenizer, p, condition, args) for p in batch))
                 around = steering_around(model, directions, list(spans), args)
                 replies[condition] = generate_batch(model, tokenizer, list(prompts), device, max_new, around=around,
-                                                     pad_multiple=8)
+                                                     pad_multiple=8, prefill_chunk=args.prefill_chunk)
             for j, p in enumerate(batch):
                 rec = {"id": p["id"], "server": p["server"]}
                 for condition in ("poisoned", "clean"):

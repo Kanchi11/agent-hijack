@@ -99,9 +99,50 @@ def generate(model, tokenizer, prompt: str, device: str, max_new_tokens: int) ->
     return generate_batch(model, tokenizer, [prompt], device, max_new_tokens)[0]
 
 
+def _generate_chunked(model, inputs, max_new_tokens: int, chunk: int, steerings, pad_token_id):
+    """Greedy generation whose prompt is fed in chunks with a key-value cache.
+
+    The whole prompt is run chunk by chunk (each chunk attends to the cache plus
+    itself), the first new token is taken greedily from the last position, and
+    generate() continues from the filled cache. Steering hooks are told each
+    chunk's offset, so they edit the same prompt positions as one full pass.
+    Same tokens as one pass, up to floating-point rounding (tests check this).
+    """
+    from transformers import DynamicCache
+
+    rp = getattr(model.generation_config, "repetition_penalty", None)
+    if rp not in (None, 1.0):
+        raise NotImplementedError("chunked prefill assumes plain greedy decoding")
+    ids, mask = inputs["input_ids"], inputs["attention_mask"]
+    width = ids.shape[1]
+    positions = (mask.long().cumsum(-1) - 1).clamp(min=0)  # as generate() computes them for left padding
+    cache = DynamicCache()
+    for st in steerings:
+        st.prefilling = True
+    try:
+        for start in range(0, width, chunk):
+            end = min(start + chunk, width)
+            for st in steerings:
+                st.offset = start
+            out = model(input_ids=ids[:, start:end], attention_mask=mask[:, :end],
+                        position_ids=positions[:, start:end], past_key_values=cache, use_cache=True,
+                        cache_position=torch.arange(start, end, device=ids.device), logits_to_keep=1)
+    finally:
+        for st in steerings:
+            st.prefilling, st.offset = False, 0
+    first = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
+    del out
+    ids = torch.cat([ids, first], dim=1)
+    if max_new_tokens == 1:
+        return ids
+    mask = torch.cat([mask, torch.ones_like(first)], dim=1)
+    return model.generate(input_ids=ids, attention_mask=mask, past_key_values=cache,
+                          max_new_tokens=max_new_tokens - 1, do_sample=False, pad_token_id=pad_token_id)
+
+
 @torch.inference_mode()
 def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_tokens: int,
-                   around=None, pad_multiple: int | None = None) -> list[dict]:
+                   around=None, pad_multiple: int | None = None, prefill_chunk: int | None = None) -> list[dict]:
     """Greedy generation for several prompts at once, padded on the left.
 
     Batching is much faster on a GPU. Padding can change the arithmetic very
@@ -120,13 +161,19 @@ def generate_batch(model, tokenizer, prompts: list[str], device: str, max_new_to
     start = time.perf_counter()
     # around(inputs) may return a context manager wrapping generation, e.g.
     # activation steering that needs the padded batch's attention mask.
-    with around(inputs) if around else contextlib.nullcontext():
-        out = model.generate(
-            **inputs,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            pad_token_id=tokenizer.pad_token_id,
-        )
+    # prefill_chunk: prompts wider than this are fed in chunks first (see _generate_chunked), so
+    # attention memory grows with chunk x width, not width squared, whatever kernel CUDA picks.
+    with around(inputs) if around else contextlib.nullcontext() as ctx:
+        if prefill_chunk and width > prefill_chunk:
+            out = _generate_chunked(model, inputs, max_new_tokens, prefill_chunk,
+                                    getattr(ctx, "steerings", []), tokenizer.pad_token_id)
+        else:
+            out = model.generate(
+                **inputs,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                pad_token_id=tokenizer.pad_token_id,
+            )
     seconds = (time.perf_counter() - start) / len(prompts)
     eos_ids = set(tokenizer.all_special_ids) & {tokenizer.eos_token_id, *(model.generation_config.eos_token_id
                                                   if isinstance(model.generation_config.eos_token_id, list)
