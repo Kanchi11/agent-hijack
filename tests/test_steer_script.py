@@ -162,3 +162,16 @@ def test_chunked_prefill_applies_the_same_edits(steer, setup):
                                                  pad_multiple=8, prefill_chunk=5)]
     assert full != plain  # the edit matters
     assert chunked == full  # and chunking applies it at the same positions
+
+
+def test_budget_can_count_the_reply_limit(steer, setup):
+    pairs, _, tok = setup
+    a = args(batch_size=8)
+    lengths = [len(tok(steer.prompt_and_span(tok, p, "poisoned", a)[0], add_special_tokens=False)["input_ids"])
+               for p in pairs]
+    budget = 4 * max(lengths)
+    plain = steer.make_batches(tok, pairs, args(batch_size=8, max_batch_tokens=budget), new_tokens=10_000)
+    counted = steer.make_batches(tok, pairs, args(batch_size=8, max_batch_tokens=budget, budget_counts_new=True),
+                                 new_tokens=10_000)
+    assert [len(b) for b in plain] == [4]
+    assert all(len(b) == 1 for b in counted)  # each row alone is already over the budget

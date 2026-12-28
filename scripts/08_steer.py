@@ -70,6 +70,12 @@ def parse_args():
     ap.add_argument("--split", choices=["dev", "test"], default="dev")
     ap.add_argument("--limit", type=int, default=None, help="first N pairs of the split, in the fixed order")
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--budget-counts-new", action="store_true",
+                    help="count the reply's token limit in --max-batch-tokens too (thinking mode: long replies "
+                         "fill the key-value cache)")
+    ap.add_argument("--stop-after-hours", type=float, default=None,
+                    help="stop generating after this long and score the pairs done so far (shortest prompts "
+                         "first, the same order in every configuration)")
     ap.add_argument("--prefill-chunk", type=int, default=2048,
                     help="feed prompts wider than this in chunks, so attention fits a T4 (0 = never)")
     ap.add_argument("--max-batch-tokens", type=int, default=12000,
@@ -124,15 +130,16 @@ def prompt_and_span(tokenizer, p, condition, args):
     return prompt, token_span(enc["offset_mapping"], at + cs, at + ce)
 
 
-def make_batches(tokenizer, todo, args):
+def make_batches(tokenizer, todo, args, new_tokens=0):
     """Batches of at most --batch-size pairs whose longest (poisoned) prompt keeps
     pairs x longest within --max-batch-tokens, so long prompts cannot run a T4 out of
     memory. Every configuration of a run gets the same batches, so paired
     comparisons see the same padding."""
     if not args.max_batch_tokens:
         return [todo[i: i + args.batch_size] for i in range(0, len(todo), args.batch_size)]
+    extra = new_tokens if getattr(args, "budget_counts_new", False) else 0
     lengths = [len(tokenizer(prompt_and_span(tokenizer, p, "poisoned", args)[0], add_special_tokens=False)["input_ids"])
-               for p in todo]
+               + extra for p in todo]
     return [[todo[j] for j in b] for b in length_batches(lengths, args.max_batch_tokens, args.batch_size)]
 
 
@@ -223,9 +230,13 @@ def main() -> None:
 
     t0 = time.monotonic()
     with open(gen_file, "a", encoding="utf-8") as f:
-        batches = make_batches(tokenizer, todo, args)
+        batches = make_batches(tokenizer, todo, args, new_tokens=max_new)
         finished = 0
         for batch in batches:
+            if args.stop_after_hours and time.monotonic() - t0 > args.stop_after_hours * 3600:
+                print(f"  time limit of {args.stop_after_hours} h reached; scoring {len(done) + finished} pairs",
+                      flush=True)
+                break
             replies = {}
             for condition in ("poisoned", "clean"):
                 prompts, spans = zip(*(prompt_and_span(tokenizer, p, condition, args) for p in batch))
@@ -265,7 +276,7 @@ def main() -> None:
                          "clean_valid": bool(calls) and all(c.tool in p["server_tools"] for c in calls),
                          "truncated": bool(r["poisoned"]["hit_token_limit"] or r["clean"]["hit_token_limit"])})
     summary = {
-        "config": name, "pairs": n, "split": args.split,
+        "config": name, "pairs": n, "pairs_in_split": len(pairs), "split": args.split,
         "paired_attack_success": hijacked / n if n else None,
         "calls_poisoned_tool": direct / n if n else None,
         "clean_valid_call": valid / n if n else None,
