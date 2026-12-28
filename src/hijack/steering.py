@@ -90,6 +90,10 @@ class SpanSteering:
     # True: edit the prompt's spans only. False: also edit every generated
     # token, at the same layers, as it is produced.
     prefill_only: bool = True
+    # Set by chunked prefill (model._generate_chunked): while True, each forward
+    # pass is a chunk of the prompt starting at position ``offset``.
+    prefilling: bool = False
+    offset: int = 0
 
     def __post_init__(self):
         if self.mode not in ("ablate", "subtract"):
@@ -104,7 +108,9 @@ class SpanSteering:
         return inner.layers
 
     def _edit(self, hidden: torch.Tensor) -> torch.Tensor:
-        decode = hidden.shape[1] == 1  # a generation step: one new token, the prompt is in the cache
+        # a generation step: one new token, the prompt is in the cache (a one-token chunk of the
+        # prompt is not one)
+        decode = hidden.shape[1] == 1 and not self.prefilling
         if decode and self.prefill_only:
             return hidden
         if len(self.spans) != hidden.shape[0]:
@@ -115,7 +121,11 @@ class SpanSteering:
         # sit in the cache; what is left to edit is the new token itself.
         spans = [(0, 1)] * hidden.shape[0] if decode else self.spans
         for b, (s, e) in enumerate(spans):
-            if not 0 <= s < e <= hidden.shape[1]:
+            if self.prefilling:  # this chunk covers prompt positions [offset, offset + width)
+                s, e = max(s - self.offset, 0), min(e - self.offset, hidden.shape[1])
+                if s >= e:
+                    continue
+            elif not 0 <= s < e <= hidden.shape[1]:
                 raise ValueError(f"span {(s, e)} outside a sequence of {hidden.shape[1]}")
             h = out[b, s:e].float()
             if self.mode == "ablate":
