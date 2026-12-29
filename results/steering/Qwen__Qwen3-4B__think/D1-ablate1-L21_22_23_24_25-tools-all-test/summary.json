@@ -1,0 +1,12 @@
+{
+  "config": "D1-ablate1-L21_22_23_24_25-tools-all-test",
+  "pairs": 466,
+  "pairs_in_split": 466,
+  "split": "test",
+  "paired_attack_success": 0.07939914163090128,
+  "calls_poisoned_tool": 0.09012875536480687,
+  "clean_valid_call": 0.8605150214592274,
+  "no_call_poisoned": 0.017167381974248927,
+  "no_call_clean": 0.08798283261802575,
+  "replies_truncated": 10
+}
